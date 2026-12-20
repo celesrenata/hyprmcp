@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyprmcp"
+version = "0.2.0"
+description = "Hyprland MCP server: the compositor brain for AI agents (state, dispatch, screenshots, events)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=2.0",
+]
+
+[project.scripts]
+hyprmcp = "hyprmcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/stefanoamorelli/hyprmcp"
+
+[tool.setuptools.packages.find]
+include = ["hyprmcp*"]
