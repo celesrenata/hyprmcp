@@ -635,17 +635,40 @@ def hypr_send_shortcut(
 
 @mcp.tool(
     name="hypr_set_option",
-    description="Set a Hyprland config option at runtime (e.g. 'general:border_size' '4').",
+    description=(
+        "Set a Hyprland config option at runtime (e.g. 'general:border_size' '4'). "
+        "Uses hl.config on 0.55+ (Lua config) and the legacy keyword form below."
+    ),
     annotations=RW,
 )
 def hypr_set_option(
-    option: Annotated[str, "Option name."],
+    option: Annotated[str, "Option name, e.g. 'general:border_size'."],
     value: Annotated[str, "Option value."],
 ) -> dict[str, Any]:
     _guard_write()
 
     def _wrapped():
-        out = hyprctl("keyword", option, value)
+        info = dsp.compositor_info()
+        if info.uses_lua_dispatch:
+            # option "general:border_size" -> hl.config({ general = { border_size = <v> } })
+            parts = option.split(":")
+            if len(parts) != 2:
+                raise ToolError(
+                    f"[E_BAD_OPTION] Option {option!r} must be in 'category:key' form."
+                )
+            category, key = parts
+            # Try numeric first, else quote as string.
+            try:
+                value_lua = str(int(value))
+            except ValueError:
+                try:
+                    value_lua = str(float(value))
+                except ValueError:
+                    value_lua = dsp.lua_str(value)
+            expr = f"hl.config({{ {category} = {{ {key} = {value_lua} }} }})"
+            out = dsp.eval_lua(expr)
+        else:
+            out = hyprctl("keyword", option, value)
         return {"option": option, "value": value, "output": (out or "").strip()}
 
     return _wrap(_wrapped)

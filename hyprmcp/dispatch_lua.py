@@ -20,7 +20,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from .ipc import HyprMCPError, dispatch, hyprctl_json
+from .ipc import HyprMCPError, dispatch, hyprctl, hyprctl_json
 
 
 class DispatchTranslationError(HyprMCPError):
@@ -252,6 +252,21 @@ def raw_lua(expr: str) -> str:
             hint=f"Detected version {info.version}. Use legacy argv dispatch instead.",
         )
     return dispatch(expr)
+
+
+def eval_lua(expr: str) -> str:
+    """Execute a raw Lua expression via ``hyprctl eval`` (0.55+ only).
+
+    Unlike :func:`raw_lua` this is not restricted to dispatchers — it can run
+    arbitrary Lua such as ``hl.config({...})`` for runtime config changes.
+    """
+    info = compositor_info()
+    if not info.uses_lua_dispatch:
+        raise DispatchTranslationError(
+            "Lua eval requires Hyprland 0.55+ (Lua config).",
+            hint=f"Detected version {info.version}. Use the legacy keyword form instead.",
+        )
+    return hyprctl("eval", expr)
 
 
 def legacy_argv(argv: list[str]) -> str:
