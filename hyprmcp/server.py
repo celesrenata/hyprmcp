@@ -54,6 +54,7 @@ from .ipc import (
     hyprctl_json,
     registry,
 )
+from .ledger import ChangeEntry, ledger
 
 # ---------------------------------------------------------------------------
 # Configuration from environment
@@ -84,6 +85,39 @@ def _wrap(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except HyprMCPError as e:
         raise _fail(e) from e
+
+
+# ---------------------------------------------------------------------------
+# Change ledger helpers (rollback support)
+# ---------------------------------------------------------------------------
+
+
+def _record(
+    tool_name: str,
+    params: dict[str, Any],
+    previous_state: dict[str, Any],
+    description: str,
+    reversible: bool = True,
+) -> str:
+    """Record a mutation in the change ledger. Best-effort: never fails the tool."""
+    try:
+        return ledger.record(tool_name, params, previous_state, description, reversible)
+    except Exception:  # pragma: no cover — ledger must never break a tool
+        return ""
+
+
+def _get_option_value(option: str) -> Any:
+    """Read the current value of a config option, or None."""
+    try:
+        data = hyprctl_json("getoption", option)
+        if not isinstance(data, dict) or not data.get("set", False):
+            return None
+        for key in ("int", "str", "css", "data", "float"):
+            if key in data:
+                return data[key]
+        return None
+    except HyprMCPError:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +682,7 @@ def hypr_set_option(
     _guard_write()
 
     def _wrapped():
+        previous = _get_option_value(option)
         info = dsp.compositor_info()
         if info.uses_lua_dispatch:
             # option "general:border_size" -> hl.config({ general = { border_size = <v> } })
@@ -669,9 +704,123 @@ def hypr_set_option(
             out = dsp.eval_lua(expr)
         else:
             out = hyprctl("keyword", option, value)
-        return {"option": option, "value": value, "output": (out or "").strip()}
+        entry_id = _record(
+            "hypr_set_option",
+            {"option": option, "value": value},
+            {"option": option, "value": previous},
+            f"Set Hyprland option {option} to {value}",
+        )
+        return {"option": option, "value": value, "output": (out or "").strip(), "change_id": entry_id}
 
     return _wrap(_wrapped)
+
+
+# ---------------------------------------------------------------------------
+# Rollback / change ledger
+# ---------------------------------------------------------------------------
+
+
+def _restore_option(option: str, value: Any) -> str:
+    """Restore a recorded option using the detected config API."""
+    if value is None:
+        raise HyprMCPError(
+            f"No previous value was recorded for option {option!r}; cannot restore it.",
+            hint="The option may not have been set before the recorded change.",
+            code="E_NOT_REVERSIBLE",
+        )
+    text = str(value)
+    if dsp.compositor_info().uses_lua_dispatch:
+        parts = option.split(":")
+        if len(parts) != 2:
+            raise HyprMCPError(f"Cannot restore malformed option {option!r}.", code="E_BAD_OPTION")
+        category, key = parts
+        try:
+            lua_value = str(int(text))
+        except ValueError:
+            try:
+                lua_value = str(float(text))
+            except ValueError:
+                lua_value = dsp.lua_str(text)
+        return dsp.eval_lua(f"hl.config({{ {category} = {{ {key} = {lua_value} }} }})")
+    return hyprctl("keyword", option, text)
+
+
+def _rollback_entry(entry: ChangeEntry) -> dict[str, Any]:
+    if entry.tool_name != "hypr_set_option":
+        raise HyprMCPError(
+            f"No rollback operation is defined for {entry.tool_name!r}.",
+            hint="Currently only hypr_set_option changes are reversible.",
+            code="E_NOT_REVERSIBLE",
+        )
+    option = entry.previous_state.get("option") or entry.params.get("option")
+    previous = entry.previous_state.get("value")
+    if not option:
+        raise HyprMCPError("Ledger entry has no option name.", code="E_CORRUPT_LEDGER")
+    output = _restore_option(str(option), previous)
+    return {"restored": option, "value": previous, "output": (output or "").strip()}
+
+
+@mcp.tool(
+    name="hypr_rollback_list",
+    description="List recent reversible and non-reversible compositor changes from the change ledger.",
+    annotations=RO,
+)
+def hypr_rollback_list() -> dict[str, Any]:
+    return {
+        "path": str(ledger.path),
+        "count": len(ledger.entries()),
+        "entries": [
+            {
+                "id": e.id,
+                "timestamp": e.timestamp,
+                "tool": e.tool_name,
+                "description": e.description,
+                "reversible": e.reversible and e.tool_name == "hypr_set_option",
+            }
+            for e in ledger.entries()
+        ],
+    }
+
+
+@mcp.tool(
+    name="hypr_rollback",
+    description=(
+        "Undo a recorded compositor mutation by change ID, or undo the most "
+        "recent N changes. Rollbacks are not recorded as new changes. "
+        "Currently hypr_set_option changes are reversible."
+    ),
+    annotations=DESTRUCTIVE,
+)
+def hypr_rollback(
+    change_id: Annotated[str | None, "Specific change ID from hypr_rollback_list."] = None,
+    count: Annotated[int, "Number of latest changes to undo when change_id is omitted."] = 1,
+) -> dict[str, Any]:
+    _guard_write()
+    if count < 1 or count > 50:
+        raise ToolError("[E_BAD_COUNT] count must be between 1 and 50.")
+
+    if change_id:
+        entries = [ledger.get(change_id)]
+    else:
+        entries = ledger.entries()[:count]
+    if not entries or entries[0] is None:
+        raise ToolError(
+            f"[E_NOT_FOUND] No change entry found for {change_id!r}."
+            if change_id
+            else "[E_NOT_FOUND] No changes in the ledger."
+        )
+
+    rolled_back: list[dict[str, Any]] = []
+    for entry in entries:
+        if entry is None:
+            continue
+        try:
+            result = _rollback_entry(entry)
+        except HyprMCPError as e:
+            raise _fail(e) from e
+        ledger.remove(entry.id)
+        rolled_back.append({"id": entry.id, "tool": entry.tool_name, "result": result})
+    return {"rolled_back": rolled_back, "count": len(rolled_back)}
 
 
 # ---------------------------------------------------------------------------

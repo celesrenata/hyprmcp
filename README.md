@@ -58,6 +58,12 @@ should then act.
 - **Safe by default.** Dispatch goes through an allowlist policy; `exec`,
   `exit` and `pass` are hard-denied. `HYPRMCP_READONLY=1` exposes observation
   tools only.
+- **Change ledger + rollback.** Runtime option mutations are recorded under
+  `$XDG_STATE_HOME/hyprmcp/change-ledger.json` (or
+  `~/.local/state/hyprmcp/change-ledger.json`), and `hypr_rollback_list` /
+  `hypr_rollback` can undo them safely. This preserves the most useful
+  recovery feature from the retired `ii-desktop-mcp` branch without importing
+  its unrelated desktop-tool sprawl.
 - **Live resources.** `hyprland://windows`, `hyprland://workspaces`,
   `hyprland://monitors`, `hyprland://config` for clients that subscribe.
 - **Stale-signature proof.** If `HYPRLAND_INSTANCE_SIGNATURE` points at a dead
@@ -134,7 +140,9 @@ compositor sessions and want to pin one.
 | `hypr_send_shortcut` | Send a key combo (bypasses user keybinds) |
 | `hypr_dispatch` | Raw dispatch: Lua expression (0.55+) or argv (older), allowlisted |
 | `hypr_batch` | Multiple dispatches in one call |
-| `hypr_set_option` | Set a config option at runtime |
+| `hypr_set_option` | Set a config option at runtime; records the previous value |
+| `hypr_rollback_list` | List recorded compositor mutations |
+| `hypr_rollback` | Undo a recorded option change by ID or undo the latest N changes |
 
 ### Resources
 
